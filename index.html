@@ -926,6 +926,16 @@
     .action-row { margin-top: 8px; }
     .primary-btn, .secondary-btn, .danger-btn { padding: 9px 11px; font-size: 13.5px; }
   }
+  html, body { touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .modal-screen, .modal-box, .modal-box * { touch-action: pan-y; }
+  input, #player-id-input { font-size: 16px !important; -webkit-user-select: text; user-select: text; }
+  #pv { position: fixed; inset: 0; z-index: 999; display: none; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 12px calc(14px + env(safe-area-inset-bottom, 0px)); color: #fff; text-align: center; }
+  #pv.map { justify-content: center; background: rgba(4, 8, 20, 0.95); }
+  #pv canvas { display: none; width: min(80vw, 340px); height: auto; max-height: 52vh; object-fit: contain; }
+  #pv.map canvas { display: block; }
+  #pv-name { font-size: 16px; font-weight: 800; background: rgba(4, 8, 20, 0.8); padding: 6px 14px; border-radius: 10px; }
+  #pv button { font: inherit; font-weight: 800; font-size: 16px; padding: 12px 26px; margin: 0 5px; border-radius: 12px; border: 1.5px solid #00f0ff; background: #0b1830; color: #fff; }
+  #pv #pv-ok { background: #00f0ff; color: #04121f; }
 </style>
 </head>
 <body>
@@ -1257,6 +1267,12 @@
   </div>
 </div>
 
+<div id="pv"><canvas width="680" height="520"></canvas><div id="pv-name"></div><div><button type="button" id="pv-no">뒤로</button><button type="button" id="pv-ok">이걸로 선택</button></div></div>
+<script>
+// 모바일 확대 방지 (iOS는 viewport 설정만으로는 막히지 않음)
+['gesturestart', 'gesturechange', 'dblclick'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
+document.addEventListener('touchmove', e => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+</script>
 <script>
 (function () {
   'use strict';
@@ -1276,6 +1292,7 @@
   let engineReady = false;
   let startRaceFn = null;
   let buildTrackFn = null;
+  let getTrackFn = null;
   let selectCarFn = null;
   let returnToLobbyFn = null;
   let setShowcaseModeFn = null;
@@ -1344,7 +1361,7 @@
 
         // BGM Master Bus
         this.bgmMaster = this.ctx.createGain();
-        this.bgmMaster.gain.value = this.bgmEnabled ? 0.34 : 0;
+        this.bgmMaster.gain.value = this.bgmEnabled ? 0.6 : 0;
         this.bgmFilter = this.ctx.createBiquadFilter();
         this.bgmFilter.type = 'lowpass';
         this.bgmFilter.frequency.value = 1800;
@@ -1361,7 +1378,7 @@
       this.bgmEnabled = enabled;
       if (this.bgmMaster && this.ctx) {
         try {
-          this.bgmMaster.gain.setTargetAtTime(enabled ? 0.34 : 0, this.ctx.currentTime, 0.08);
+          this.bgmMaster.gain.setTargetAtTime(enabled ? 0.6 : 0, this.ctx.currentTime, 0.08);
         } catch (e) {}
       }
       syncBgmButtons();
@@ -1378,14 +1395,16 @@
     },
 
     midiToFreq(m) {
-      return 440 * Math.pow(2, (m - 69) / 12);
+      return 440 * Math.pow(2, (m + (this.shift || 0) - 69) / 12);
     },
 
     startBGM() {
       if (this.bgmTimer || !this.ctx) return;
       this.nextNoteTime = this.ctx.currentTime + 0.06;
       this.step = 0;
-      const stepDur = (60 / 126) / 4; // 126 BPM 16th note
+      // 맵별 테마: 빠르기, 조옮김, 베이스 음색
+      const themes = [[126, 0, 'sawtooth'], [112, -3, 'triangle'], [140, 2, 'square'], [132, 5, 'sawtooth'], [150, -5, 'square'], [100, 7, 'sine']];
+      let stepDur = 0.12;
 
       // 8-bar (128 steps) Cyberpunk D-minor Synthwave progression:
       // Bar 0: Dm (38), Bar 1: Dm (38), Bar 2: Bb (34), Bar 3: C (36)
@@ -1416,7 +1435,19 @@
           if (this.ctx) this.nextNoteTime = this.ctx.currentTime + 0.05;
           return;
         }
+        const [bpm, shift, wave] = themes[this.previewTrack != null ? this.previewTrack : uiState.trackIdx] || themes[0];
+        stepDur = (60 / bpm) / 4;
+        this.shift = shift;
+        const tune = [[74,0,77,81,0,79,77,0], [69,72,76,0,74,0,72,0], [86,81,86,0,84,81,79,81], [76,0,0,83,0,0,81,0], [62,74,62,73,65,74,0,69], [79,0,83,0,86,0,83,0]][this.previewTrack != null ? this.previewTrack : uiState.trackIdx];
         while (this.nextNoteTime < this.ctx.currentTime + 0.14) {
+          const note = this.step % 2 === 0 ? tune[(this.step / 2) % 8] : 0;
+          if (note) {
+            const o = this.ctx.createOscillator(), g = this.ctx.createGain(), at = this.nextNoteTime;
+            o.type = wave === 'sine' ? 'triangle' : wave === 'sawtooth' ? 'square' : wave;
+            o.frequency.value = this.midiToFreq(note);
+            g.gain.setValueAtTime(0.16, at); g.gain.exponentialRampToValueAtTime(0.001, at + stepDur * 1.8);
+            o.connect(g); g.connect(this.bgmMaster); o.start(at); o.stop(at + stepDur * 1.9);
+          }
           const t = this.nextNoteTime;
           const st = this.step % 128;
           const bar = Math.floor(st / 16);
@@ -1430,7 +1461,7 @@
             const accent = (beatStep % 4 === 0) ? 1.0 : (beatStep % 2 === 0 ? 0.78 : 0.62);
             const octJump = (beatStep === 3 || beatStep === 7 || beatStep === 11 || beatStep === 15) ? 12 : 0;
             const bassOsc = this.ctx.createOscillator();
-            bassOsc.type = 'sawtooth';
+            bassOsc.type = wave;
             bassOsc.frequency.setValueAtTime(this.midiToFreq(root + octJump), t);
 
             const bf = this.ctx.createBiquadFilter();
@@ -1674,6 +1705,7 @@
     if (lBtn) lBtn.textContent = active ? '⛶ 창모드' : '⛶ 전체화면';
     if (hBtn) hBtn.textContent = active ? '🗗' : '⛶';
   }
+  ['touchend', 'click'].forEach(t => document.addEventListener(t, () => AudioFX.init(), true));
   function toggleFullscreen() {
     try {
       const el = document.documentElement;
@@ -1685,7 +1717,10 @@
         } else {
           // iOS Safari fallback hint
           const msg = '아이폰 Safari는 주소창 왼쪽 [가/메뉴] → [도구 막대 가리기] 또는 [홈 화면에 추가]로 전체화면을 쓸 수 있습니다.';
-          if (statusBar) statusBar.textContent = 'ℹ ' + msg;
+          const tip = document.createElement('div');
+          tip.textContent = '아이폰은 공유 → "홈 화면에 추가" 후 그 아이콘으로 실행하면 전체화면이 돼요.';
+          tip.style.cssText = 'position:fixed;left:8%;right:8%;top:35%;z-index:2000;padding:18px;border-radius:14px;background:#0b1830;border:2px solid #00f0ff;color:#fff;font-weight:800;text-align:center;';
+          document.body.appendChild(tip); setTimeout(() => tip.remove(), 4500);
         }
       } else {
         const ex = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
@@ -1972,6 +2007,49 @@
   });
   document.querySelectorAll('#lb-track-tabs .lb-tab[data-l]').forEach(b => {
     b.addEventListener('click', () => { lbFilterLaps = Number(b.dataset.l); syncLbTabs(); renderFullLeaderboard(); });
+  });
+
+  const pv = document.getElementById('pv');
+  let pvCard = null, pvPass = false;
+  function drawPreviewMap() {
+    const t = getTrackFn(), c = pv.querySelector('canvas'), g = c.getContext('2d');
+    const b = t.bounds, pad = 40;
+    const k = Math.min((c.width - pad * 2) / (b.maxX - b.minX || 1), (c.height - pad * 2) / (b.maxZ - b.minZ || 1));
+    const x = p => (c.width - (b.maxX - b.minX) * k) / 2 + (p.x - b.minX) * k;
+    const y = p => (c.height - (b.maxZ - b.minZ) * k) / 2 + (p.z - b.minZ) * k;
+    g.clearRect(0, 0, c.width, c.height);
+    g.strokeStyle = '#00f0ff'; g.lineWidth = 12; g.lineJoin = 'round'; g.beginPath();
+    for (let i = 0; i < t.N; i += 3) { const p = t.samples[i].pos; if (i) g.lineTo(x(p), y(p)); else g.moveTo(x(p), y(p)); }
+    g.closePath(); g.stroke();
+    g.fillStyle = '#ffd700'; g.beginPath(); g.arc(x(t.samples[0].pos), y(t.samples[0].pos), 13, 0, Math.PI * 2); g.fill();
+  }
+  function closePreview() {
+    const isCar = pvCard && pvCard.dataset.car != null;
+    pv.style.display = 'none';
+    AudioFX.previewTrack = null;
+    window.__pvMap = false;
+    if (isCar) { setShowcaseModeFn(false); selectCarFn(uiState.carIdx); } else { buildTrackFn(uiState.trackIdx); }
+    elLobby.classList.add('visible');
+  }
+  document.addEventListener('click', e => {
+    const card = e.target.closest('#car-cards .car-card, #track-cards .track-card');
+    if (!card || pvPass || !engineReady || !getTrackFn) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    AudioFX.init();
+    pvCard = card;
+    const isCar = card.dataset.car != null;
+    window.__pvMap = !isCar;
+    elLobby.classList.remove('visible');
+    pv.style.display = 'flex';
+    document.getElementById('pv-name').textContent = card.innerText.trim().replace(/\s*\n\s*/g, ' · ');
+    if (isCar) { selectCarFn(Number(card.dataset.car)); setShowcaseModeFn(true); }
+    else { AudioFX.previewTrack = Number(card.dataset.track); buildTrackFn(AudioFX.previewTrack); }
+  }, true);
+  document.getElementById('pv-no').addEventListener('click', closePreview);
+  document.getElementById('pv-ok').addEventListener('click', () => {
+    const card = pvCard;
+    closePreview();
+    pvPass = true; card.click(); pvPass = false;
   });
 
   document.getElementById('btn-start-race').addEventListener('click', () => {
@@ -2268,7 +2346,7 @@
     const mmCtx = mmCanvas.getContext('2d');
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(66, 16 / 9, 0.5, 950);
+    const camera = new THREE.PerspectiveCamera(66, 16 / 9, 0.5, 3000);
 
     scene.add(new THREE.HemisphereLight(0xaadfff, 0x101830, 0.9));
     const dirLight = new THREE.DirectionalLight(0xffffff, 0.88);
@@ -2728,6 +2806,13 @@
       const curve = new THREE.CatmullRomCurve3(ctrl, true, 'catmullrom', 0.5);
       const N = 920;
       const pts = curve.getSpacedPoints(N).slice(0, N);
+      const [hillH, hillN] = [[20, 3], [34, 1], [13, 5], [30, 2], [24, 2], [46, 1]][trackIdx] || [0, 1];
+      const keep = [[0, 0]].concat((cfg.vloops || []).map(v => [v.origin[0], v.origin[2]]));
+      pts.forEach((q, i) => {
+        const near = Math.min(...keep.map(k => Math.hypot(q.x - k[0], q.z - k[1])));
+        const m = Math.max(0, Math.min(1, (near - 70) / 70));
+        q.y += hillH * 0.5 * (1 - Math.cos(2 * Math.PI * hillN * i / N)) * m * m * (3 - 2 * m);
+      });
       const worldUp = new THREE.Vector3(0, 1, 0);
       const tangents = [];
       let cumS = 0;
@@ -3333,7 +3418,28 @@
 
       trackGroup = group;
       scene.add(trackGroup);
-      currentTrack = { cfg, samples, N, trackLen, halfW, sampleAt, placeOnTrack, boostPads, fuelCells, obstacles, bounds: { minX, maxX, minZ, maxZ } };
+      const portals = ([[], [0.6], [], [0.14, 0.58], [0.36], [0.5]][trackIdx] || []).map(f => {
+        const sp = sampleAt(f * trackLen);
+        const g = new THREE.Group();
+        const col = new THREE.MeshBasicMaterial({ color: 0xd946ef });
+        g.add(new THREE.Mesh(new THREE.TorusGeometry(8.5, 0.55, 10, 40), col));
+        g.add(new THREE.Mesh(new THREE.CircleGeometry(8.2, 40), new THREE.MeshBasicMaterial({ color: 0x7c3aed, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false })));
+        g.position.copy(sp.pos).addScaledVector(sp.up, 4.5);
+        g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(sp.right, sp.up, sp.tangent.clone().negate()));
+        group.add(g);
+        return { s: f * trackLen, jump: 0.08 * trackLen };
+      });
+      const jumpPads = ([[0.3, 0.7], [0.2, 0.8], [0.1, 0.33, 0.8], [0.25, 0.75], [0.62], [0.18, 0.68]][trackIdx] || []).map(f => {
+        const sp = sampleAt(f * trackLen), g = new THREE.Group();
+        const base = new THREE.Mesh(new THREE.BoxGeometry(8, 0.3, 5), new THREE.MeshBasicMaterial({ color: 0xffe600 }));
+        base.rotation.x = 0.14; g.add(base);
+        [-1.3, 1.3].forEach(z => { const bar = new THREE.Mesh(new THREE.BoxGeometry(6, 0.1, 0.5), new THREE.MeshBasicMaterial({ color: 0xff2a85 })); bar.position.set(0, 0.35 - z * 0.14, z); g.add(bar); });
+        g.position.copy(sp.pos).addScaledVector(sp.up, 0.3);
+        g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(sp.right, sp.up, sp.tangent.clone().negate()));
+        group.add(g);
+        return { s: f * trackLen, power: trackIdx === 3 ? 30 : 22 };
+      });
+      currentTrack = { jumpPads, portals, cfg, samples, N, trackLen, halfW, sampleAt, placeOnTrack, boostPads, fuelCells, obstacles, bounds: { minX, maxX, minZ, maxZ } };
     }
 
     /* =========================================================
@@ -3507,7 +3613,7 @@
       state.s = 4; state.d = 0; state.yawOffset = 0; state.speed = 0; state.fuel = 0;
       state.boosting = false; state.drifting = false;
       state.lap = 1; state.checkpointMask = 0; state.raceTime = 0;
-      state.maxSpeedKmh = 0; state.fuelsCollected = 0; state.collisions = 0; state.shake = 0; state.bounceV = 0; state.bounceSide = 0; state.lastWallHit = -99; state.dist = 0; state.driftSec = 0; state.boostSec = 0; state.cleanT = 0; state.bestClean = 0; state.seenHits = 0; state.lastStuntBanner = -99;
+      state.maxSpeedKmh = 0; state.fuelsCollected = 0; state.collisions = 0; state.shake = 0; state.bounceV = 0; state.bounceSide = 0; state.lastWallHit = -99; state.dist = 0; state.driftSec = 0; state.boostSec = 0; state.cleanT = 0; state.bestClean = 0; state.seenHits = 0; state.air = 0; state.vy = 0; state.lastStuntBanner = -99;
 
       const sp = currentTrack.sampleAt(state.s);
       state.camPos.copy(sp.pos).addScaledVector(sp.tangent, -11.5).addScaledVector(sp.up, 4.8);
@@ -3557,6 +3663,7 @@
     }
     startRaceFn = startRace;
     buildTrackFn = buildTrack;
+    getTrackFn = () => currentTrack;
 
     function finishRace() {
       state.mode = 'finished';
@@ -3777,7 +3884,7 @@
 
       if (steerInput === 0) {
         const returnRate = state.speed < 5 ? 1.8 : (state.drifting ? 2.6 : 4.6);
-        state.yawOffset *= Math.exp(-returnRate * dt);
+        state.yawOffset *= Math.exp(-returnRate * (uiState.trackIdx === 5 ? 0.4 : 1) * dt);
       }
 
       const effRadius = Math.max(0.65, 1.0 - sp.kappa * state.d * 0.68);
@@ -3788,6 +3895,13 @@
 
       const prevS = state.s;
       state.s += ds;
+    for (const pt of (currentTrack.portals || [])) {
+      if (prevS < pt.s && state.s >= pt.s) { state.s += pt.jump; AudioFX.boostPad();
+        const fl = document.createElement('div');
+        fl.style.cssText = 'position:fixed;inset:0;z-index:50;pointer-events:none;background:radial-gradient(circle,#fff,#d946ef 45%,#3b0764);transition:opacity .6s;';
+        document.body.appendChild(fl); requestAnimationFrame(() => requestAnimationFrame(() => { fl.style.opacity = 0; })); setTimeout(() => fl.remove(), 700);
+        showAlert('🌀 포탈 점프!', 'crash', 0.9); break; }
+    }
 
       // Normal forward-velocity lateral motion PLUS direct low-speed lateral dodge/pivot!
       const fwdLat = state.speed * Math.sin(state.yawOffset) * dt;
@@ -3876,9 +3990,19 @@
         }
       }
 
+      // 점프 발판
+      for (const jp of (track.jumpPads || [])) {
+        if (!state.air && prevS < jp.s && state.s >= jp.s) { state.vy = jp.power; state.air = 0.01; AudioFX.boostPad(); showAlert('🦘 점프!', 'boost', 0.8); }
+      }
+      if (state.air) {
+        state.air += state.vy * dt; state.vy -= 40 * dt;
+        if (state.air <= 0) { state.air = 0; state.shake = Math.max(state.shake, 0.4); }
+      }
+
       // 9 Obstacle Collisions (wind already applied above)
       for (let i = 0; i < track.obstacles.length; i++) {
         const ob = track.obstacles[i];
+        if (state.air > 1.6) break;
         if (ob.type === 'wind') continue;
         const dsObs = signedTrackDelta(ob.s, state.s, track.trackLen);
 
@@ -3976,7 +4100,7 @@
       const sp = track.sampleAt(carS);
 
       const yBase = carRig.isHover ? (0.38 + Math.sin(state.elapsed * 5.2) * 0.14) : 0.08;
-      carRig.root.position.copy(sp.pos).addScaledVector(sp.right, carD).addScaledVector(sp.up, yBase);
+      carRig.root.position.copy(sp.pos).addScaledVector(sp.right, carD).addScaledVector(sp.up, yBase + (state.mode === 'lobby' || state.mode === 'showcase' ? 0 : state.air || 0));
       const trackQuat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(sp.right, sp.up, sp.tangent.clone().negate()));
       const localYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -state.yawOffset);
       const visualRoll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), state.yawOffset * 0.22);
@@ -4199,6 +4323,14 @@
       const rays = computeUltrasonicRays(currentTrack);
       updateHUD(rays);
       drawSpeedLines(dt);
+      if (window.__pvMap) {
+        const b = currentTrack.bounds, cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+        const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ), a = performance.now() * 0.00025;
+        const dist = span * Math.max(0.8, 1.1 / camera.aspect);
+        camera.position.set(cx + Math.sin(a) * dist * 0.75, dist * 0.72, cz + Math.cos(a) * dist * 0.75);
+        camera.up.set(0, 1, 0); camera.lookAt(cx, 0, cz);
+        if (scene.fog) scene.fog.density = 0.0004;
+      }
       renderer.render(scene, camera);
     }
     requestAnimationFrame(animate);
